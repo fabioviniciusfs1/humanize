@@ -91,6 +91,115 @@ def _date_and_delta(
     return date, _abs_timedelta(delta)
 
 
+def _parse_naturaldelta_minimum_unit(minimum_unit: str) -> Unit:
+    min_unit = Unit[minimum_unit.upper()]
+    if min_unit not in (Unit.SECONDS, Unit.MILLISECONDS, Unit.MICROSECONDS):
+        msg = f"Minimum unit '{minimum_unit}' not supported"
+        raise ValueError(msg)
+    return min_unit
+
+
+def _coerce_naturaldelta(value: dt.timedelta | float) -> dt.timedelta | None:
+    import datetime as dt
+    import math
+
+    if isinstance(value, dt.timedelta):
+        return value
+    try:
+        int(value)  # Explicitly don't support string such as "NaN" or "inf"
+        return dt.timedelta(seconds=float(value))
+    except (ValueError, TypeError):
+        return None
+    except OverflowError:
+        # `int(value)` raises OverflowError for non-finite floats (inf/-inf),
+        # which, like NaN, are returned unchanged. A too-large *finite* value
+        # (whose OverflowError comes from `timedelta`) is still raised, per
+        # the documented `OverflowError` contract.
+        if not math.isfinite(value):
+            return None
+        raise
+
+
+def _naturaldelta_subsecond(delta: dt.timedelta, min_unit: Unit) -> str:
+    microseconds = delta.microseconds
+    if min_unit == Unit.MICROSECONDS and microseconds < 1000:
+        return (
+            _ngettext("%d microsecond", "%d microseconds", microseconds) % microseconds
+        )
+
+    if min_unit == Unit.MILLISECONDS or (
+        min_unit == Unit.MICROSECONDS and 1000 <= microseconds < 1_000_000
+    ):
+        milliseconds = microseconds / 1000
+        return (
+            _ngettext("%d millisecond", "%d milliseconds", int(milliseconds))
+            % milliseconds
+        )
+    return _("a moment")
+
+
+def _naturaldelta_minutes(seconds: int) -> str:
+    minutes = round(seconds / 60)
+    if minutes == 1:
+        return _("a minute")
+    if minutes == 60:
+        return _("an hour")
+    return _ngettext("%d minute", "%d minutes", minutes) % minutes
+
+
+def _naturaldelta_hours(seconds: int) -> str:
+    hours = round(seconds / 3600)
+    if hours == 1:
+        return _("an hour")
+    if hours == 24:
+        return _("a day")
+    return _ngettext("%d hour", "%d hours", hours) % hours
+
+
+def _naturaldelta_under_minute_or_hour(seconds: int) -> str:
+    if seconds < 60:
+        return _ngettext("%d second", "%d seconds", seconds) % seconds
+    if seconds < 3600:
+        return _naturaldelta_minutes(seconds)
+    return _naturaldelta_hours(seconds)
+
+
+def _naturaldelta_subday(delta: dt.timedelta, min_unit: Unit) -> str:
+    if delta.seconds == 0:
+        return _naturaldelta_subsecond(delta, min_unit)
+    if delta.seconds == 1:
+        return _("a second")
+    return _naturaldelta_under_minute_or_hour(delta.seconds)
+
+
+def _naturaldelta_under_year(days: int, num_months: int, months: bool) -> str:
+    if days == 1:
+        return _("a day")
+    if not months or num_months == 0:
+        return _ngettext("%d day", "%d days", days) % days
+    if num_months == 1:
+        return _("a month")
+    if num_months == 12:
+        return _("a year")
+    return _ngettext("%d month", "%d months", num_months) % num_months
+
+
+def _naturaldelta_one_year(days: int, num_months: int, months: bool) -> str:
+    if num_months == 0:
+        if days == 0:
+            return _("a year")
+        return _ngettext("1 year, %d day", "1 year, %d days", days) % days
+
+    if not months:
+        return _ngettext("1 year, %d day", "1 year, %d days", days) % days
+
+    if num_months == 1:
+        return _("1 year, 1 month")
+    if num_months == 12:
+        return _ngettext("%d year", "%d years", 2) % 2
+    return _ngettext("1 year, %d month", "1 year, %d months", num_months) % num_months
+
+
 def naturaldelta(
     value: dt.timedelta | float,
     months: bool = True,
@@ -134,35 +243,10 @@ def naturaldelta(
         ```
 
     """
-    import datetime as dt
-
-    tmp = Unit[minimum_unit.upper()]
-    if tmp not in (Unit.SECONDS, Unit.MILLISECONDS, Unit.MICROSECONDS):
-        msg = f"Minimum unit '{minimum_unit}' not supported"
-        raise ValueError(msg)
-    min_unit = tmp
-
-    if isinstance(value, dt.timedelta):
-        delta = value
-    else:
-        try:
-            int(value)  # Explicitly don't support string such as "NaN" or "inf"
-            value = float(value)
-            delta = dt.timedelta(seconds=value)
-        except (ValueError, TypeError):
-            return str(value)
-        except OverflowError:
-            # `int(value)` raises OverflowError for non-finite floats (inf/-inf),
-            # which, like NaN, are returned unchanged. A too-large *finite* value
-            # (whose OverflowError comes from `timedelta`) is still raised, per
-            # the documented `OverflowError` contract.
-            import math
-
-            if not math.isfinite(value):
-                return str(value)
-            raise
-
-    use_months = months
+    min_unit = _parse_naturaldelta_minimum_unit(minimum_unit)
+    delta = _coerce_naturaldelta(value)
+    if delta is None:
+        return str(value)
 
     delta = abs(delta)
     years = delta.days // 365
@@ -170,88 +254,11 @@ def naturaldelta(
     num_months = round(days / 30.5)
 
     if years == 0 and days < 1:
-        if delta.seconds == 0:
-            if min_unit == Unit.MICROSECONDS and delta.microseconds < 1000:
-                return (
-                    _ngettext("%d microsecond", "%d microseconds", delta.microseconds)
-                    % delta.microseconds
-                )
-
-            if min_unit == Unit.MILLISECONDS or (
-                min_unit == Unit.MICROSECONDS and 1000 <= delta.microseconds < 1_000_000
-            ):
-                milliseconds = delta.microseconds / 1000
-                return (
-                    _ngettext("%d millisecond", "%d milliseconds", int(milliseconds))
-                    % milliseconds
-                )
-            return _("a moment")
-
-        if delta.seconds == 1:
-            return _("a second")
-
-        if delta.seconds < 60:
-            return _ngettext("%d second", "%d seconds", delta.seconds) % delta.seconds
-
-        if 60 <= delta.seconds < 3600:
-            minutes = round(delta.seconds / 60)
-            if minutes == 1:
-                return _("a minute")
-
-            if minutes == 60:
-                return _("an hour")
-
-            return _ngettext("%d minute", "%d minutes", minutes) % minutes
-
-        if 3600 <= delta.seconds:
-            hours = round(delta.seconds / 3600)
-            if hours == 1:
-                return _("an hour")
-
-            if hours == 24:
-                return _("a day")
-
-            return _ngettext("%d hour", "%d hours", hours) % hours
-
-    elif years == 0:
-        if days == 1:
-            return _("a day")
-
-        if not use_months:
-            return _ngettext("%d day", "%d days", days) % days
-
-        if num_months == 0:
-            return _ngettext("%d day", "%d days", days) % days
-
-        if num_months == 1:
-            return _("a month")
-
-        if num_months == 12:
-            return _("a year")
-
-        return _ngettext("%d month", "%d months", num_months) % num_months
-
-    elif years == 1:
-        if num_months == 0 and days == 0:
-            return _("a year")
-
-        if num_months == 0:
-            return _ngettext("1 year, %d day", "1 year, %d days", days) % days
-
-        if use_months:
-            if num_months == 1:
-                return _("1 year, 1 month")
-
-            if num_months == 12:
-                years += 1
-                return _ngettext("%d year", "%d years", years) % years
-
-            return (
-                _ngettext("1 year, %d month", "1 year, %d months", num_months)
-                % num_months
-            )
-
-        return _ngettext("1 year, %d day", "1 year, %d days", days) % days
+        return _naturaldelta_subday(delta, min_unit)
+    if years == 0:
+        return _naturaldelta_under_year(days, num_months, months)
+    if years == 1:
+        return _naturaldelta_one_year(days, num_months, months)
 
     years = round(delta.days / 365)
     return _ngettext("%d year", "%d years", years).replace("%d", "%s") % intcomma(years)
