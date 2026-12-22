@@ -1,0 +1,9 @@
+#!/bin/sh
+# Roda a versão do sensor que está no HEAD: editar a cópia em disco não tem efeito.
+raiz=$(git rev-parse --show-toplevel) || exit 1
+sensor=$(git show HEAD:quality/sensor.py) || {
+    echo "pre-commit: quality/sensor.py não existe no HEAD" >&2
+    exit 1
+}
+export SENSOR_ORIGEM="${SENSOR_ORIGEM:-pre-commit}"
+printf '%s\n' "$sensor" | "$raiz/.venv/bin/python" -I - >&2
